@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#7B6BC4" />
+  <title>Amakita Impresión 3D — Calculadora</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 43 50'><circle cx='11' cy='13' r='8.5' fill='%234AA87A'/><circle cx='25' cy='7' r='7' fill='%23E8864A'/><circle cx='37' cy='16' r='6.5' fill='%23E87A9E'/><ellipse cx='22' cy='38' rx='17' ry='13' fill='%237B6BC4'/></svg>" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; background: #f5f5f7; margin: 0; }
+    input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { opacity: 0.35; }
+    .card { background: white; border-radius: 1rem; padding: 1.25rem; box-shadow: 0 1px 4px rgba(0,0,0,0.07); }
+    .ifield { width: 100%; border: 1.5px solid #e5e7eb; border-radius: 0.75rem; padding: 0.6rem 0.75rem; font-size: 0.875rem; outline: none; transition: border-color .15s; background: white; }
+    .ifield:focus { border-color: #7B6BC4; }
+    .ifield.err { border-color: #f87171; background: #fff5f5; }
+    .lbl { font-size: 0.72rem; color: #6b7280; margin-bottom: 0.25rem; display: block; font-weight: 600; letter-spacing: .02em; }
+    .sec-title { font-size: 0.68rem; font-weight: 700; color: #9ca3af; text-transform: uppercase; letter-spacing: .1em; }
+    .btn-p { background: linear-gradient(135deg,#7B6BC4,#9B8BE4); color: white; font-weight: 700; font-size: .875rem; border-radius: .75rem; padding: .75rem 1rem; border: none; cursor: pointer; transition: opacity .15s; width: 100%; }
+    .btn-p:disabled { opacity: .38; cursor: not-allowed; }
+    .btn-outline { border: 2px solid #7B6BC4; color: #7B6BC4; background: transparent; font-weight: 600; font-size: .875rem; border-radius: .75rem; padding: .6rem 1rem; cursor: pointer; flex:1; }
+    .btn-green { background: #4AA87A; color: white; font-weight: 600; font-size: .875rem; border-radius: .75rem; padding: .6rem 1rem; border: none; cursor: pointer; flex:1; }
+    .modal-back { position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;padding:1rem; }
+    @media(min-width:640px){ .modal-back { align-items:center; } }
+    .modal-box { background:white;border-radius:1.25rem;width:100%;max-width:26rem;padding:1.5rem;box-shadow:0 20px 60px rgba(0,0,0,.2); }
+    ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-thumb { background: #ddd; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+<script src="https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel">
+/* ─────────────────────────────────────────
+   GLOBALS
+───────────────────────────────────────── */
+const { useState, useEffect, useRef, useCallback, useMemo } = React;
+const RC = window.Recharts || {};
+const { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } = RC;
+
+/* ─────────────────────────────────────────
+   UTILITIES
+───────────────────────────────────────── */
+function formatARS(n) {
+  if (n == null || isNaN(n)) return '$0';
+  return new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',minimumFractionDigits:0,maximumFractionDigits:0}).format(Math.round(n));
+}
+function smartRound(p) {
+  if (p <= 0) return 0;
+  if (p < 500)   return Math.ceil(p/10)*10;
+  if (p < 2000)  return Math.ceil(p/50)*50;
+  if (p < 10000) return Math.ceil(p/100)*100;
+  if (p < 50000) return Math.ceil(p/500)*500;
+  return Math.ceil(p/1000)*1000;
+}
+function fDate(s) {
+  try { return new Date(s).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}); } catch { return ''; }
+}
+function fDateLong(s) {
+  try { return new Date(s).toLocaleDateString('es-AR',{day:'numeric',month:'long',year:'numeric'}); } catch { return ''; }
+}
+function fChartDate(s) {
+  try { return new Date(s).toLocaleDateString('es-AR',{day:'numeric',month:'short'}); } catch { return ''; }
+}
+function daysSince(s) {
+  try { return Math.floor((Date.now()-new Date(s).getTime())/86400000); } catch { return 0; }
+}
+function slug(s){ return (s||'').toLowerCase().replace(/\s+/g,'-').replace(/[^a-z0-9-]/g,''); }
+
+function calcBudget({grams,minutes,quantity,extrasPerUnit,margin,largeBatch,filamentPriceKg,machineHourCost}){
+  const g=parseFloat(grams)||0, m=parseFloat(minutes)||0, q=parseInt(quantity)||1,
+        e=parseFloat(extrasPerUnit)||0, mg=parseFloat(margin)||0,
+        fp=parseFloat(filamentPriceKg)||0, hc=parseFloat(machineHourCost)||0;
+  const costMaterial = g*(fp/1000);
+  let costTime = (m/60)*hc;
+  if(largeBatch) costTime*=0.9;
+  const costPerUnit  = costMaterial+costTime+e;
+  const profit       = costPerUnit*(mg/100);
+  const salePrice    = smartRound(costPerUnit+profit);
+  return { costMaterial, costTime, extrasTotal:e, costPerUnit, profit, salePrice, totalOrder:salePrice*q, quantity:q };
+}
+
+function calcAutoHour({printerCost,printerLifeYears,monthlyHours,electricityCostPerHour}){
+  const h = parseFloat(printerLifeYears)*12*parseFloat(monthlyHours);
+  if(!h) return parseFloat(electricityCostPerHour)||0;
+  return parseFloat(printerCost)/h + (parseFloat(electricityCostPerHour)||0);
+}
+
+/* ─────────────────────────────────────────
+   HOOK
+───────────────────────────────────────── */
+function useLS(key, def) {
+  const [v,sv] = useState(()=>{
+    try { const s=localStorage.getItem(key); return s!==null?JSON.parse(s):def; } catch { return def; }
+  });
+  const set = useCallback(upd => {
+    sv(prev=>{
+      const next = typeof upd==='function'?upd(prev):upd;
+      try { localStorage.setItem(key,JSON.stringify(next)); } catch {}
+      return next;
+    });
+  },[key]);
+  return [v,set];
+}
+
+/* ─────────────────────────────────────────
+   LOGO
+───────────────────────────────────────── */
+function Logo({size=40}){
+  return (
+    <svg width={size*.86} height={size} viewBox="0 0 43 50" fill="none" aria-label="Amakita logo">
+      <circle cx="11" cy="13" r="8.5" fill="#4AA87A"/>
+      <circle cx="25" cy="7"  r="7"   fill="#E8864A"/>
+      <circle cx="37" cy="16" r="6.5" fill="#E87A9E"/>
+      <ellipse cx="22" cy="38" rx="17" ry="13" fill="#7B6BC4"/>
+    </svg>
+  );
+}
+
+/* ─────────────────────────────────────────
+   TAB NAV
+───────────────────────────────────────── */
+const TABS = [
+  { id:'calculator', label:'Calcular',  icon:'⊞' },
+  { id:'products',   label:'Productos', icon:'▦' },
+  { id:'history',    label:'Historial', icon:'◷' },
+  { id:'config',     label:'Config',    icon:'⚙' },
+];
+function TabNav({active, setActive}){
+  return (
+    <nav style={{display:'flex',borderTop:'1px solid #f3f4f6'}}>
+      {TABS.map(t=>{
+        const on = active===t.id;
+        return (
+          <button key={t.id} onClick={()=>setActive(t.id)}
+            style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',gap:'2px',
+              padding:'10px 4px',fontSize:'11px',fontWeight:600,border:'none',background:'none',
+              cursor:'pointer',color:on?'#7B6BC4':'#9ca3af',
+              borderBottom:on?'2px solid #7B6BC4':'2px solid transparent',transition:'color .15s'}}>
+            <span style={{fontSize:'16px'}}>{t.icon}</span>
+            {t.label}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/* ─────────────────────────────────────────
+   ALERT BANNER
+───────────────────────────────────────── */
+function AlertBanner({daysSince, onGoToConfig}){
+  const msg = daysSince===null
+    ? 'El precio del filamento nunca fue actualizado.'
+    : `El precio del filamento no se actualiza hace ${daysSince} días.`;
+  return (
+    <div style={{maxWidth:'576px',margin:'0 auto',padding:'12px 16px 0'}}>
+      <div style={{display:'flex',alignItems:'flex-start',gap:'10px',background:'#FFF3E0',
+        border:'1px solid #FFB74D',borderRadius:'12px',padding:'12px 14px'}}>
+        <span style={{color:'#E8864A',fontSize:'18px',flexShrink:0,marginTop:'1px'}}>⚠</span>
+        <div style={{flex:1}}>
+          <p style={{margin:0,fontWeight:700,fontSize:'13px',color:'#7C4700'}}>{msg}</p>
+          <p style={{margin:'2px 0 0',fontSize:'12px',color:'#996600'}}>
+            Revisá si el precio del filamento sigue siendo correcto.
+          </p>
+        </div>
+        <button onClick={onGoToConfig}
+          style={{flexShrink:0,background:'#E8864A',color:'white',border:'none',
+            borderRadius:'8px',padding:'6px 12px',fontSize:'12px',fontWeight:700,cursor:'pointer'}}>
+          Actualizar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   BUDGET PREVIEW MODAL
+───────────────────────────────────────── */
+function BudgetPreview({form,result,config,onClose}){
+  const ref        = useRef();
+  const [busy,setBusy] = useState(false);
+  const today      = new Date();
+  const validTo    = new Date(today); validTo.setDate(validTo.getDate()+15);
+
+  async function doExport(asPDF){
+    setBusy(true);
+    try {
+      const canvas = await html2canvas(ref.current,{scale:2,useCORS:true,backgroundColor:'#ffffff',logging:false});
+      if(asPDF){
+        const {jsPDF} = window.jspdf;
+        const pdf = new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+        const W = pdf.internal.pageSize.getWidth();
+        const iW = W-20, iH = (canvas.height*iW)/canvas.width;
+        pdf.addImage(canvas.toDataURL('image/png'),'PNG',10,10,iW,Math.min(iH,pdf.internal.pageSize.getHeight()-20));
+        pdf.save(`presupuesto-${slug(form.clientName||'amakita')}-${today.toISOString().slice(0,10)}.pdf`);
+      } else {
+        const a=document.createElement('a');
+        a.href=canvas.toDataURL('image/png');
+        a.download=`presupuesto-${slug(form.clientName||'amakita')}-${today.toISOString().slice(0,10)}.png`;
+        a.click();
+      }
+    } finally { setBusy(false); }
+  }
+
+  const qty = parseInt(form.quantity)||1;
+
+  return (
+    <div style={{position:'fixed',inset:0,zIndex:60,background:'rgba(0,0,0,.6)',
+      display:'flex',flexDirection:'column',overflowY:'auto'}}>
+      {/* Action bar */}
+      <div style={{position:'sticky',top:0,zIndex:10,background:'rgba(20,20,20,.92)',
+        backdropFilter:'blur(8px)',padding:'12px 16px',display:'flex',gap:'8px',justifyContent:'space-between'}}>
+        <div style={{display:'flex',gap:'8px'}}>
+          <button onClick={()=>doExport(false)} disabled={busy} className="btn-green"
+            style={{padding:'9px 16px',borderRadius:'10px',fontSize:'13px',width:'auto'}}>
+            {busy?'…':'Guardar imagen'}
+          </button>
+          <button onClick={()=>doExport(true)} disabled={busy} className="btn-p"
+            style={{padding:'9px 16px',borderRadius:'10px',fontSize:'13px',width:'auto'}}>
+            {busy?'…':'Exportar PDF'}
+          </button>
+        </div>
+        <button onClick={onClose}
+          style={{background:'#555',color:'white',border:'none',borderRadius:'10px',
+            padding:'9px 16px',fontSize:'13px',fontWeight:600,cursor:'pointer'}}>
+          Cerrar ✕
+        </button>
+      </div>
+
+      {/* Document */}
+      <div style={{display:'flex',justifyContent:'center',padding:'16px',paddingBottom:'32px'}}>
+        <div ref={ref} style={{background:'white',borderRadius:'1.25rem',width:'100%',maxWidth:'380px',
+          overflow:'hidden',boxShadow:'0 20px 60px rgba(0,0,0,.25)',
+          fontFamily:'-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif'}}>
+
+          {/* Header */}
+          <div style={{background:'linear-gradient(135deg,#7B6BC4,#9B8BE4)',padding:'24px'}}>
+            <div style={{display:'flex',alignItems:'center',gap:'14px',marginBottom:'20px'}}>
+              <div style={{background:'white',borderRadius:'12px',padding:'6px',display:'flex'}}>
+                <Logo size={44}/>
+              </div>
+              <div style={{color:'white'}}>
+                <div style={{fontWeight:800,fontSize:'20px',lineHeight:1}}>Amakita</div>
+                <div style={{color:'rgba(255,255,255,.7)',fontSize:'13px',marginTop:'2px'}}>Impresión 3D</div>
+                <div style={{color:'rgba(255,255,255,.5)',fontSize:'11px'}}>@amakita.studio3d</div>
+              </div>
+            </div>
+            <div>
+              <div style={{color:'rgba(255,255,255,.6)',fontSize:'10px',fontWeight:700,letterSpacing:'.12em',textTransform:'uppercase'}}>Presupuesto</div>
+              <div style={{color:'white',fontSize:'13px',marginTop:'2px'}}>{fDateLong(today.toISOString())}</div>
+            </div>
+          </div>
+
+          {/* Body */}
+          <div style={{padding:'20px',display:'flex',flexDirection:'column',gap:'16px'}}>
+            {/* Client / Product */}
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
+              <IB label="Cliente" value={form.clientName||'—'}/>
+              <IB label="Producto" value={form.productName||'—'}/>
+            </div>
+
+            {/* Specs */}
+            <div style={{background:'#f8f9fa',borderRadius:'12px',padding:'14px',display:'flex',flexDirection:'column',gap:'7px'}}>
+              <SR k="Material"  v={`${form.grams} g`}/>
+              <SR k="Tiempo"    v={`${form.minutes} min`}/>
+              <SR k="Cantidad"  v={`${qty} ${qty===1?'unidad':'unidades'}`}/>
+              {parseFloat(form.extrasPerUnit)>0 && <SR k="Extras" v={`${formatARS(form.extrasPerUnit)}/u`}/>}
+              {form.largeBatch && <SR k="Descuento" v="Tirada grande (−10% tiempo)"/>}
+            </div>
+
+            {/* Breakdown */}
+            <div style={{display:'flex',flexDirection:'column',gap:'7px'}}>
+              <div className="sec-title">Desglose</div>
+              <BR k="Material"     v={formatARS(result.costMaterial)}/>
+              <BR k={`Tiempo máquina${form.largeBatch?' (×0.9)':''}`} v={formatARS(result.costTime)}/>
+              {result.extrasTotal>0 && <BR k="Extras" v={formatARS(result.extrasTotal)}/>}
+              <div style={{borderTop:'1px solid #f0f0f0',paddingTop:'7px',display:'flex',flexDirection:'column',gap:'7px'}}>
+                <BR k="Costo unitario"          v={formatARS(result.costPerUnit)} bold/>
+                <BR k={`Ganancia (${form.margin}%)`} v={formatARS(result.profit)} accent/>
+              </div>
+            </div>
+
+            {/* Total */}
+            <div style={{background:'linear-gradient(135deg,#7B6BC4,#9B8BE4)',borderRadius:'16px',
+              padding:'20px',textAlign:'center'}}>
+              <div style={{color:'rgba(255,255,255,.6)',fontSize:'10px',fontWeight:700,
+                letterSpacing:'.1em',textTransform:'uppercase',marginBottom:'4px'}}>
+                Precio unitario
+              </div>
+              <div style={{color:'white',fontWeight:800,fontSize:'2.1rem',lineHeight:1}}>
+                {formatARS(result.salePrice)}
+              </div>
+              {qty>1 && <>
+                <div style={{borderTop:'1px solid rgba(255,255,255,.25)',margin:'14px 0'}}/>
+                <div style={{color:'rgba(255,255,255,.6)',fontSize:'10px',fontWeight:700,
+                  letterSpacing:'.1em',textTransform:'uppercase',marginBottom:'4px'}}>
+                  Total ({qty} unidades)
+                </div>
+                <div style={{color:'white',fontWeight:800,fontSize:'2.6rem',lineHeight:1}}>
+                  {formatARS(result.totalOrder)}
+                </div>
+              </>}
+            </div>
+
+            {/* Validity */}
+            <div style={{textAlign:'center'}}>
+              <p style={{margin:0,fontSize:'12px',color:'#9ca3af'}}>
+                Válido hasta el <strong style={{color:'#6b7280'}}>{fDateLong(validTo.toISOString())}</strong>
+              </p>
+              <p style={{margin:'2px 0 0',fontSize:'11px',color:'#d1d5db'}}>@amakita.studio3d</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+function IB({label,value}){
+  return (
+    <div>
+      <div style={{fontSize:'9px',fontWeight:700,color:'#9ca3af',textTransform:'uppercase',letterSpacing:'.1em'}}>{label}</div>
+      <div style={{fontWeight:700,color:'#1f2937',fontSize:'13px',marginTop:'2px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{value}</div>
+    </div>
+  );
+}
+function SR({k,v}){
+  return (
+    <div style={{display:'flex',justifyContent:'space-between',fontSize:'13px'}}>
+      <span style={{color:'#6b7280'}}>{k}</span>
+      <span style={{fontWeight:600,color:'#374151'}}>{v}</span>
+    </div>
+  );
+}
+function BR({k,v,bold,accent}){
+  const c = accent?'#4AA87A':bold?'#1f2937':'#374151';
+  return (
+    <div style={{display:'flex',justifyContent:'space-between',fontSize:'13px'}}>
+      <span style={{color:accent?'#4AA87A':bold?'#374151':'#6b7280',fontWeight:bold||accent?600:400}}>{k}</span>
+      <span style={{fontWeight:600,color:c}}>{v}</span>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   CALCULATOR
+───────────────────────────────────────── */
+const EMPTY_FORM = {productName:'',clientName:'',grams:'',minutes:'',
+  quantity:1,extrasPerUnit:0,margin:30,largeBatch:false};
+
+function Calculator({config,preload,onPreloadUsed,onSaveOrder,onOpenProducts}){
+  const [form,setForm]   = useState(EMPTY_FORM);
+  const [result,setResult] = useState(null);
+  const [preview,setPreview] = useState(false);
+  const [saved,setSaved] = useState(false);
+  const [err,setErr]     = useState({});
+
+  useEffect(()=>{
+    if(!preload) return;
+    setForm(prev=>({...prev,
+      productName:   preload.name??prev.productName,
+      grams:         preload.grams??prev.grams,
+      minutes:       preload.minutes??prev.minutes,
+      extrasPerUnit: preload.extrasPerUnit??prev.extrasPerUnit,
+    }));
+    setResult(null); setSaved(false); onPreloadUsed();
+  },[preload]);
+
+  function set(e){
+    const {name,value,type,checked}=e.target;
+    setForm(p=>({...p,[name]:type==='checkbox'?checked:value}));
+    setResult(null); setSaved(false);
+    setErr(p=>({...p,[name]:false}));
+  }
+
+  function validate(){
+    const e={};
+    if(!form.grams   || parseFloat(form.grams)<=0)   e.grams='Requerido';
+    if(!form.minutes || parseFloat(form.minutes)<=0) e.minutes='Requerido';
+    if(!form.quantity|| parseInt(form.quantity)<1)   e.quantity='Requerido';
+    setErr(e); return !Object.keys(e).length;
+  }
+
+  function calc(){
+    if(!validate()) return;
+    setResult(calcBudget({...form, filamentPriceKg:config.filamentPriceKg, machineHourCost:config.machineHourCost}));
+    setSaved(false);
+  }
+
+  function saveOrder(){
+    if(!result) return;
+    onSaveOrder({productName:form.productName,clientName:form.clientName,
+      grams:parseFloat(form.grams),minutes:parseFloat(form.minutes),
+      quantity:parseInt(form.quantity),extrasPerUnit:parseFloat(form.extrasPerUnit)||0,
+      margin:parseFloat(form.margin)||30,largeBatch:form.largeBatch,
+      filamentPriceKg:config.filamentPriceKg,machineHourCost:config.machineHourCost,result});
+    setSaved(true);
+  }
+
+  const ic = n=>`ifield${err[n]?' err':''}`;
+  const qty = parseInt(form.quantity)||1;
+  const mgPct = Math.min(100,(parseFloat(form.margin)||0)/1.5);
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',gap:'16px'}}>
+      {/* Form */}
+      <div className="card" style={{display:'flex',flexDirection:'column',gap:'14px'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+          <span className="sec-title">Nuevo presupuesto</span>
+          <button onClick={onOpenProducts}
+            style={{background:'#f0edfc',color:'#7B6BC4',border:'none',borderRadius:'8px',
+              padding:'6px 12px',fontSize:'12px',fontWeight:700,cursor:'pointer'}}>
+            Cargar producto
+          </button>
+        </div>
+
+        <div style={{display:'grid',gap:'12px'}}>
+          <div>
+            <label className="lbl">Nombre del producto</label>
+            <input name="productName" value={form.productName} onChange={set}
+              className="ifield" placeholder="Ej: Llavero personalizado"/>
+          </div>
+          <div>
+            <label className="lbl">Cliente</label>
+            <input name="clientName" value={form.clientName} onChange={set}
+              className="ifield" placeholder="Nombre del cliente"/>
+          </div>
+        </div>
+
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
+          <div>
+            <label className="lbl">Filamento (g)</label>
+            <input type="number" name="grams" value={form.grams} onChange={set}
+              min="0" step="0.1" className={ic('grams')} placeholder="50"/>
+            {err.grams && <p style={{color:'#ef4444',fontSize:'11px',margin:'3px 0 0'}}>{err.grams}</p>}
+          </div>
+          <div>
+            <label className="lbl">Tiempo (min)</label>
+            <input type="number" name="minutes" value={form.minutes} onChange={set}
+              min="0" className={ic('minutes')} placeholder="120"/>
+            {err.minutes && <p style={{color:'#ef4444',fontSize:'11px',margin:'3px 0 0'}}>{err.minutes}</p>}
+          </div>
+          <div>
+            <label className="lbl">Unidades</label>
+            <input type="number" name="quantity" value={form.quantity} onChange={set}
+              min="1" className={ic('quantity')} placeholder="1"/>
+          </div>
+          <div>
+            <label className="lbl">Extras / unidad ($)</label>
+            <input type="number" name="extrasPerUnit" value={form.extrasPerUnit} onChange={set}
+              min="0" className="ifield" placeholder="0"/>
+          </div>
+        </div>
+
+        <div>
+          <label className="lbl">Margen de ganancia (%)</label>
+          <div style={{display:'flex',alignItems:'center',gap:'10px'}}>
+            <input type="number" name="margin" value={form.margin} onChange={set}
+              min="0" max="999" className="ifield" style={{width:'5rem'}} placeholder="30"/>
+            <div style={{flex:1,height:'8px',background:'#f0f0f0',borderRadius:'9999px',overflow:'hidden'}}>
+              <div style={{height:'100%',width:`${mgPct}%`,
+                background:'linear-gradient(90deg,#7B6BC4,#4AA87A)',borderRadius:'9999px',transition:'width .2s'}}/>
+            </div>
+          </div>
+        </div>
+
+        <label style={{display:'flex',alignItems:'center',gap:'12px',cursor:'pointer',
+          border:'1.5px solid #f0f0f0',borderRadius:'12px',padding:'12px',userSelect:'none'}}>
+          <input type="checkbox" name="largeBatch" checked={form.largeBatch} onChange={set}
+            style={{width:'16px',height:'16px',accentColor:'#7B6BC4',flexShrink:0}}/>
+          <div>
+            <p style={{margin:0,fontWeight:600,fontSize:'13px',color:'#374151'}}>Descuento de tirada grande</p>
+            <p style={{margin:0,fontSize:'11px',color:'#9ca3af'}}>−10% en el tiempo de máquina</p>
+          </div>
+        </label>
+
+        <button className="btn-p" onClick={calc}
+          disabled={!form.grams||!form.minutes}>
+          Calcular presupuesto
+        </button>
+      </div>
+
+      {/* Result */}
+      {result && (
+        <div className="card" style={{display:'flex',flexDirection:'column',gap:'14px'}}>
+          <span className="sec-title">Desglose de costos</span>
+
+          <div style={{display:'flex',flexDirection:'column',gap:'10px'}}>
+            <RRow label="Material"
+              sub={`${form.grams}g × ${formatARS(config.filamentPriceKg)}/kg`}
+              value={formatARS(result.costMaterial)}/>
+            <RRow label={`Tiempo de máquina${form.largeBatch?' (×0.9)':''}`}
+              sub={`${form.minutes} min × ${formatARS(config.machineHourCost)}/h`}
+              value={formatARS(result.costTime)}/>
+            {result.extrasTotal>0 && <RRow label="Extras" value={formatARS(result.extrasTotal)}/>}
+            <div style={{borderTop:'1px solid #f0f0f0',paddingTop:'10px',display:'flex',flexDirection:'column',gap:'10px'}}>
+              <RRow label="Costo unitario" value={formatARS(result.costPerUnit)} bold/>
+              <RRow label={`Ganancia (${form.margin}%)`} value={formatARS(result.profit)} accent/>
+            </div>
+          </div>
+
+          {/* Price highlight */}
+          <div style={{background:'linear-gradient(135deg,#7B6BC4,#9B8BE4)',borderRadius:'16px',
+            padding:'18px',textAlign:'center'}}>
+            <p style={{margin:0,color:'rgba(255,255,255,.65)',fontSize:'10px',fontWeight:700,
+              letterSpacing:'.1em',textTransform:'uppercase'}}>Precio unitario</p>
+            <p style={{margin:'4px 0 0',color:'white',fontWeight:800,fontSize:'2rem',lineHeight:1}}>
+              {formatARS(result.salePrice)}
+            </p>
+            {qty>1 && <>
+              <div style={{borderTop:'1px solid rgba(255,255,255,.25)',margin:'12px 0'}}/>
+              <p style={{margin:0,color:'rgba(255,255,255,.65)',fontSize:'10px',fontWeight:700,
+                letterSpacing:'.1em',textTransform:'uppercase'}}>Total {qty} unidades</p>
+              <p style={{margin:'4px 0 0',color:'white',fontWeight:800,fontSize:'2.6rem',lineHeight:1}}>
+                {formatARS(result.totalOrder)}
+              </p>
+            </>}
+          </div>
+
+          <div style={{display:'flex',gap:'10px'}}>
+            <button className="btn-outline" onClick={()=>setPreview(true)}>Ver presupuesto</button>
+            <button onClick={saveOrder} disabled={saved}
+              style={{flex:1,background:saved?'#4AA87A':'#7B6BC4',color:'white',border:'none',
+                borderRadius:'12px',padding:'10px',fontSize:'14px',fontWeight:700,cursor:'pointer',
+                transition:'background .2s'}}>
+              {saved?'✓ Guardado':'Guardar pedido'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {preview && result && (
+        <BudgetPreview form={form} result={result} config={config} onClose={()=>setPreview(false)}/>
+      )}
+    </div>
+  );
+}
+
+function RRow({label,sub,value,bold,accent}){
+  const vc = accent?'#4AA87A':bold?'#111827':'#374151';
+  const lc = accent?'#4AA87A':bold?'#374151':'#6b7280';
+  return (
+    <div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:'8px',fontSize:'13px'}}>
+      <div>
+        <span style={{color:lc,fontWeight:bold||accent?600:400}}>{label}</span>
+        {sub && <p style={{margin:'1px 0 0',fontSize:'11px',color:'#9ca3af'}}>{sub}</p>}
+      </div>
+      <span style={{color:vc,fontWeight:600,flexShrink:0}}>{value}</span>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   PRODUCTS
+───────────────────────────────────────── */
+const EPROD = {name:'',grams:'',minutes:'',extrasPerUnit:0};
+
+function Products({products,setProducts,onLoadProduct}){
+  const [modal,setModal] = useState(null);
+  const [form,setForm]   = useState(EPROD);
+  const [err,setErr]     = useState({});
+
+  function openNew(){ setForm(EPROD); setErr({}); setModal('new'); }
+  function openEdit(p){ setForm({name:p.name,grams:p.grams,minutes:p.minutes,extrasPerUnit:p.extrasPerUnit}); setErr({}); setModal(p); }
+  function close(){ setModal(null); }
+
+  function validate(){
+    const e={};
+    if(!form.name.trim())                        e.name='Requerido';
+    if(!form.grams   ||parseFloat(form.grams)<=0)  e.grams='Requerido';
+    if(!form.minutes ||parseFloat(form.minutes)<=0) e.minutes='Requerido';
+    setErr(e); return !Object.keys(e).length;
+  }
+
+  function save(){
+    if(!validate()) return;
+    const entry={name:form.name.trim(),grams:parseFloat(form.grams),
+      minutes:parseFloat(form.minutes),extrasPerUnit:parseFloat(form.extrasPerUnit)||0};
+    if(modal==='new') setProducts(p=>[{...entry,id:`p-${Date.now()}`},...p]);
+    else setProducts(p=>p.map(x=>x.id===modal.id?{...x,...entry}:x));
+    close();
+  }
+
+  function del(id){
+    if(!window.confirm('¿Eliminar este producto?')) return;
+    setProducts(p=>p.filter(x=>x.id!==id));
+  }
+
+  function sf(e){
+    const {name,value}=e.target;
+    setForm(p=>({...p,[name]:value}));
+    setErr(p=>({...p,[name]:undefined}));
+  }
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',gap:'16px'}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+        <div>
+          <h2 style={{margin:0,fontWeight:800,color:'#1f2937',fontSize:'16px'}}>Productos guardados</h2>
+          <p style={{margin:'2px 0 0',fontSize:'12px',color:'#9ca3af'}}>
+            {products.length} producto{products.length!==1?'s':''}
+          </p>
+        </div>
+        <button className="btn-p" style={{width:'auto',padding:'9px 18px',fontSize:'13px'}} onClick={openNew}>
+          + Nuevo
+        </button>
+      </div>
+
+      {products.length===0 && (
+        <div className="card" style={{textAlign:'center',padding:'48px 24px'}}>
+          <div style={{fontSize:'40px',marginBottom:'10px'}}>📦</div>
+          <p style={{fontWeight:700,color:'#374151',margin:0}}>Sin productos guardados</p>
+          <p style={{color:'#9ca3af',fontSize:'13px',margin:'6px 0 0'}}>
+            Guardá tus piezas frecuentes para calcular más rápido.
+          </p>
+          <button className="btn-p" style={{width:'auto',padding:'10px 24px',marginTop:'16px',fontSize:'13px'}} onClick={openNew}>
+            Agregar producto
+          </button>
+        </div>
+      )}
+
+      {products.map(p=>(
+        <div key={p.id} className="card">
+          <div style={{display:'flex',alignItems:'flex-start',gap:'10px',justifyContent:'space-between'}}>
+            <div style={{flex:1,minWidth:0}}>
+              <p style={{margin:0,fontWeight:700,color:'#1f2937',fontSize:'15px',
+                overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{p.name}</p>
+              <div style={{display:'flex',flexWrap:'wrap',gap:'4px 16px',marginTop:'5px'}}>
+                <PStat k="Filamento" v={`${p.grams} g`}/>
+                <PStat k="Tiempo"    v={`${p.minutes} min`}/>
+                {p.extrasPerUnit>0 && <PStat k="Extras" v={formatARS(p.extrasPerUnit)}/>}
+              </div>
+            </div>
+            <div style={{display:'flex',gap:'6px',flexShrink:0}}>
+              <IBtn onClick={()=>onLoadProduct(p)} title="Usar en calculadora" color="#7B6BC4">▶</IBtn>
+              <IBtn onClick={()=>openEdit(p)} title="Editar" color="#6b7280">✎</IBtn>
+              <IBtn onClick={()=>del(p.id)} title="Eliminar" color="#ef4444">✕</IBtn>
+            </div>
+          </div>
+          <button onClick={()=>onLoadProduct(p)}
+            style={{marginTop:'12px',width:'100%',background:'#f0edfc',color:'#7B6BC4',
+              border:'none',borderRadius:'10px',padding:'9px',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>
+            Usar en calculadora →
+          </button>
+        </div>
+      ))}
+
+      {/* Modal */}
+      {modal!==null && (
+        <div className="modal-back" onClick={e=>e.target===e.currentTarget&&close()}>
+          <div className="modal-box">
+            <h3 style={{margin:'0 0 16px',fontWeight:800,fontSize:'17px',color:'#1f2937'}}>
+              {modal==='new'?'Nuevo producto':'Editar producto'}
+            </h3>
+            <div style={{display:'flex',flexDirection:'column',gap:'12px'}}>
+              <div>
+                <label className="lbl">Nombre *</label>
+                <input name="name" value={form.name} onChange={sf}
+                  className={`ifield${err.name?' err':''}`} placeholder="Llavero personalizado"/>
+                {err.name && <p style={{color:'#ef4444',fontSize:'11px',margin:'3px 0 0'}}>{err.name}</p>}
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
+                <div>
+                  <label className="lbl">Gramos *</label>
+                  <input type="number" name="grams" value={form.grams} onChange={sf}
+                    min="0" step="0.1" className={`ifield${err.grams?' err':''}`} placeholder="50"/>
+                  {err.grams && <p style={{color:'#ef4444',fontSize:'11px',margin:'3px 0 0'}}>{err.grams}</p>}
+                </div>
+                <div>
+                  <label className="lbl">Minutos *</label>
+                  <input type="number" name="minutes" value={form.minutes} onChange={sf}
+                    min="0" className={`ifield${err.minutes?' err':''}`} placeholder="120"/>
+                  {err.minutes && <p style={{color:'#ef4444',fontSize:'11px',margin:'3px 0 0'}}>{err.minutes}</p>}
+                </div>
+              </div>
+              <div>
+                <label className="lbl">Extras por unidad ($)</label>
+                <input type="number" name="extrasPerUnit" value={form.extrasPerUnit} onChange={sf}
+                  min="0" className="ifield" placeholder="0"/>
+              </div>
+            </div>
+            <div style={{display:'flex',gap:'10px',marginTop:'20px'}}>
+              <button onClick={close}
+                style={{flex:1,border:'1.5px solid #e5e7eb',background:'none',color:'#6b7280',
+                  borderRadius:'12px',padding:'11px',fontSize:'14px',fontWeight:600,cursor:'pointer'}}>
+                Cancelar
+              </button>
+              <button className="btn-p" onClick={save} style={{flex:1,padding:'11px'}}>
+                Guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PStat({k,v}){
+  return (
+    <span style={{fontSize:'12px',color:'#6b7280'}}>
+      <span style={{color:'#9ca3af'}}>{k}: </span>
+      <span style={{fontWeight:600,color:'#4b5563'}}>{v}</span>
+    </span>
+  );
+}
+function IBtn({onClick,title,color,children}){
+  return (
+    <button onClick={onClick} title={title}
+      style={{background:color+'18',color,border:'none',borderRadius:'8px',
+        width:'32px',height:'32px',cursor:'pointer',fontSize:'14px',fontWeight:700,
+        display:'flex',alignItems:'center',justifyContent:'center'}}>
+      {children}
+    </button>
+  );
+}
+
+/* ─────────────────────────────────────────
+   HISTORY
+───────────────────────────────────────── */
+function History({orders,config}){
+  const [exp,setExp]       = useState(null);
+  const [recalc,setRecalc] = useState({});
+
+  const totalVendido  = orders.reduce((s,o)=>s+(o.result?.totalOrder||0),0);
+  const totalGanancia = orders.reduce((s,o)=>s+(o.result?.profit||0)*(o.result?.quantity||1),0);
+  const avgOrder      = orders.length ? totalVendido/orders.length : 0;
+
+  function doRecalc(order){
+    const res = calcBudget({...order,filamentPriceKg:config.filamentPriceKg,machineHourCost:config.machineHourCost});
+    setRecalc(p=>({...p,[order.id]:res}));
+  }
+
+  if(orders.length===0){
+    return (
+      <div className="card" style={{textAlign:'center',padding:'48px 24px'}}>
+        <div style={{fontSize:'40px',marginBottom:'10px'}}>📋</div>
+        <p style={{fontWeight:700,color:'#374151',margin:0}}>Sin pedidos registrados</p>
+        <p style={{color:'#9ca3af',fontSize:'13px',margin:'6px 0 0'}}>
+          Los pedidos que guardes desde la calculadora aparecerán acá.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',gap:'16px'}}>
+      {/* Stats */}
+      <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'10px'}}>
+        <StatCard label="Total vendido"  value={formatARS(totalVendido)}  color="#7B6BC4"/>
+        <StatCard label="Total ganancia" value={formatARS(totalGanancia)} color="#4AA87A"/>
+        <StatCard label="Promedio"       value={formatARS(avgOrder)}      color="#E8864A"/>
+      </div>
+
+      <span className="sec-title">{orders.length} pedido{orders.length!==1?'s':''}</span>
+
+      {orders.map(order=>{
+        const open = exp===order.id;
+        const rc   = recalc[order.id];
+        return (
+          <div key={order.id} className="card">
+            <button onClick={()=>setExp(open?null:order.id)}
+              style={{width:'100%',background:'none',border:'none',cursor:'pointer',
+                display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:'12px',textAlign:'left'}}>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{display:'flex',alignItems:'center',gap:'6px',flexWrap:'wrap'}}>
+                  <span style={{fontWeight:700,color:'#1f2937',fontSize:'15px',
+                    overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
+                    {order.productName||'Sin nombre'}
+                  </span>
+                  {order.largeBatch && (
+                    <span style={{background:'#f0edfc',color:'#7B6BC4',fontSize:'10px',
+                      fontWeight:700,padding:'2px 7px',borderRadius:'6px'}}>Tirada</span>
+                  )}
+                </div>
+                <p style={{margin:'3px 0 0',fontSize:'12px',color:'#9ca3af'}}>
+                  {order.clientName && <span style={{color:'#6b7280',fontWeight:600}}>{order.clientName} · </span>}
+                  {fDate(order.date)} · {order.quantity} u
+                </p>
+              </div>
+              <div style={{textAlign:'right',flexShrink:0}}>
+                <p style={{margin:0,fontWeight:800,fontSize:'17px',color:'#7B6BC4'}}>
+                  {formatARS(order.result?.totalOrder||0)}
+                </p>
+                <p style={{margin:0,fontSize:'11px',color:'#9ca3af'}}>{open?'▲':'▼'}</p>
+              </div>
+            </button>
+
+            {open && (
+              <div style={{marginTop:'14px',borderTop:'1px solid #f0f0f0',paddingTop:'14px',
+                display:'flex',flexDirection:'column',gap:'14px'}}>
+                {/* Original */}
+                <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
+                  <span className="sec-title">Costos originales</span>
+                  <HRow k="Material"     v={formatARS(order.result?.costMaterial)}/>
+                  <HRow k={`Tiempo${order.largeBatch?' (×0.9)':''}`} v={formatARS(order.result?.costTime)}/>
+                  {(order.result?.extrasTotal||0)>0 && <HRow k="Extras" v={formatARS(order.result.extrasTotal)}/>}
+                  <HRow k="Costo/u"      v={formatARS(order.result?.costPerUnit)} bold/>
+                  <HRow k={`Ganancia (${order.margin}%)`} v={formatARS(order.result?.profit)} accent/>
+                  <HRow k="Precio/u"     v={formatARS(order.result?.salePrice)} bold/>
+                  <div style={{background:'#f8f9fa',borderRadius:'12px',padding:'12px',
+                    display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                    <span style={{fontWeight:600,color:'#374151',fontSize:'14px'}}>Total pedido</span>
+                    <span style={{fontWeight:800,fontSize:'19px',color:'#7B6BC4'}}>
+                      {formatARS(order.result?.totalOrder)}
+                    </span>
+                  </div>
+                  <p style={{margin:0,fontSize:'11px',color:'#9ca3af'}}>
+                    Filamento: {formatARS(order.filamentPriceKg)}/kg · Máquina: {formatARS(order.machineHourCost)}/h
+                  </p>
+                </div>
+
+                {/* Recalculate */}
+                {!rc ? (
+                  <button onClick={()=>doRecalc(order)}
+                    style={{width:'100%',background:'none',border:'2px solid #E8864A',color:'#E8864A',
+                      borderRadius:'12px',padding:'11px',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>
+                    Recalcular con precios actuales
+                  </button>
+                ) : (
+                  <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
+                    <span className="sec-title">Con precios actuales</span>
+                    <div style={{background:'#FFF8F0',border:'1px solid #FFB74D',borderRadius:'12px',
+                      padding:'12px',display:'flex',flexDirection:'column',gap:'8px'}}>
+                      <HRow k="Costo/u"      v={formatARS(rc.costPerUnit)}/>
+                      <HRow k={`Ganancia (${order.margin}%)`} v={formatARS(rc.profit)} accent/>
+                      <HRow k="Precio/u"     v={formatARS(rc.salePrice)} bold/>
+                      <div style={{borderTop:'1px solid #FFE0B2',paddingTop:'8px',
+                        display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                        <span style={{fontWeight:700,color:'#374151',fontSize:'14px'}}>Total recalculado</span>
+                        <span style={{fontWeight:800,fontSize:'18px',color:'#E8864A'}}>
+                          {formatARS(rc.totalOrder)}
+                        </span>
+                      </div>
+                      <DiffBadge original={order.result?.totalOrder||0} rc={rc.totalOrder}/>
+                    </div>
+                    <button onClick={()=>setRecalc(p=>{const n={...p};delete n[order.id];return n;})}
+                      style={{background:'none',border:'none',color:'#9ca3af',fontSize:'12px',
+                        textDecoration:'underline',cursor:'pointer'}}>
+                      Ocultar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+function StatCard({label,value,color}){
+  return (
+    <div style={{background:'white',borderRadius:'14px',padding:'12px 10px',textAlign:'center',
+      boxShadow:'0 1px 4px rgba(0,0,0,.07)'}}>
+      <p style={{margin:0,fontSize:'11px',color:'#9ca3af',lineHeight:1.2}}>{label}</p>
+      <p style={{margin:'4px 0 0',fontWeight:800,fontSize:'14px',color,lineHeight:1}}>{value}</p>
+    </div>
+  );
+}
+function HRow({k,v,bold,accent}){
+  return (
+    <div style={{display:'flex',justifyContent:'space-between',fontSize:'13px'}}>
+      <span style={{color:accent?'#4AA87A':bold?'#374151':'#6b7280',fontWeight:bold||accent?600:400}}>{k}</span>
+      <span style={{fontWeight:600,color:accent?'#4AA87A':bold?'#111827':'#374151'}}>{v}</span>
+    </div>
+  );
+}
+function DiffBadge({original,rc}){
+  const diff=rc-original, up=diff>0;
+  if(Math.abs(diff)<1) return <p style={{margin:0,fontSize:'12px',color:'#9ca3af'}}>Sin cambios.</p>;
+  const pct=original?(Math.abs(diff)/original*100).toFixed(1):0;
+  return (
+    <p style={{margin:0,fontSize:'12px',fontWeight:700,color:up?'#ef4444':'#4AA87A'}}>
+      {up?'▲':'▼'} {formatARS(Math.abs(diff))} ({pct}%) {up?'más caro':'más barato'} que el original
+    </p>
+  );
+}
+
+/* ─────────────────────────────────────────
+   CONFIG
+───────────────────────────────────────── */
+const DEFAULT_CONFIG = {
+  filamentPriceKg:25000, machineHourCost:253,
+  electricityCostPerHour:45, printerCost:748800,
+  printerLifeYears:3, monthlyHours:100, useAutoCalc:false,
+};
+
+function Config({config,onUpdate,priceHistory}){
+  const [form,setForm] = useState({...config});
+  const [ok,setOk]     = useState(false);
+
+  useEffect(()=>setForm({...config}),[config]);
+
+  function sf(e){
+    const {name,value,type,checked}=e.target;
+    const v = type==='checkbox'?checked:value;
+    setForm(p=>{
+      const n={...p,[name]:v};
+      if(n.useAutoCalc){
+        n.machineHourCost=calcAutoHour({printerCost:n.printerCost,printerLifeYears:n.printerLifeYears,
+          monthlyHours:n.monthlyHours,electricityCostPerHour:n.electricityCostPerHour});
+      }
+      return n;
+    });
+    setOk(false);
+  }
+
+  function save(){
+    const s={...form};
+    ['filamentPriceKg','machineHourCost','electricityCostPerHour','printerCost','printerLifeYears','monthlyHours']
+      .forEach(k=>{ s[k]=parseFloat(s[k])||0; });
+    if(s.useAutoCalc) s.machineHourCost=calcAutoHour(s);
+    onUpdate(s); setOk(true); setTimeout(()=>setOk(false),2500);
+  }
+
+  // Chart data
+  const fh = priceHistory.filter(e=>e.type==='filament').sort((a,b)=>new Date(a.date)-new Date(b.date));
+  const chartData = fh.length>0
+    ? [{date:fChartDate(fh[0].date),price:fh[0].oldValue},...fh.map(e=>({date:fChartDate(e.date),price:e.newValue}))]
+    : [{date:'Hoy',price:config.filamentPriceKg}];
+
+  const autoH = parseFloat(form.printerCost)&&parseFloat(form.printerLifeYears)&&parseFloat(form.monthlyHours)
+    ? calcAutoHour(form) : null;
+
+  const allHistory = [...priceHistory].sort((a,b)=>new Date(b.date)-new Date(a.date));
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',gap:'16px'}}>
+      {/* Filament */}
+      <div className="card" style={{display:'flex',flexDirection:'column',gap:'14px'}}>
+        <span className="sec-title">Precio del filamento</span>
+        <div>
+          <label className="lbl">Precio por kg (ARS)</label>
+          <div style={{position:'relative'}}>
+            <span style={{position:'absolute',left:'12px',top:'50%',transform:'translateY(-50%)',
+              color:'#9ca3af',fontSize:'14px'}}>$</span>
+            <input type="number" name="filamentPriceKg" value={form.filamentPriceKg} onChange={sf}
+              min="0" className="ifield" style={{paddingLeft:'24px'}} placeholder="25000"/>
+          </div>
+          <p style={{margin:'4px 0 0',fontSize:'12px',color:'#9ca3af'}}>
+            Actual: <strong style={{color:'#374151'}}>{formatARS(config.filamentPriceKg)}/kg</strong>
+          </p>
+        </div>
+      </div>
+
+      {/* Machine */}
+      <div className="card" style={{display:'flex',flexDirection:'column',gap:'14px'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+          <span className="sec-title">Costo de máquina</span>
+          <label style={{display:'flex',alignItems:'center',gap:'6px',fontSize:'12px',
+            color:'#6b7280',cursor:'pointer',userSelect:'none'}}>
+            <input type="checkbox" name="useAutoCalc" checked={form.useAutoCalc} onChange={sf}
+              style={{width:'14px',height:'14px',accentColor:'#7B6BC4'}}/>
+            Auto-calcular
+          </label>
+        </div>
+
+        {!form.useAutoCalc ? (
+          <div>
+            <label className="lbl">Costo por hora (ARS)</label>
+            <div style={{position:'relative'}}>
+              <span style={{position:'absolute',left:'12px',top:'50%',transform:'translateY(-50%)',
+                color:'#9ca3af',fontSize:'14px'}}>$</span>
+              <input type="number" name="machineHourCost" value={form.machineHourCost} onChange={sf}
+                min="0" className="ifield" style={{paddingLeft:'24px'}} placeholder="253"/>
+            </div>
+            <p style={{margin:'4px 0 0',fontSize:'11px',color:'#9ca3af'}}>
+              Default: $208 amortización + $45 electricidad = <strong>$253/h</strong>
+            </p>
+          </div>
+        ) : (
+          <div style={{display:'flex',flexDirection:'column',gap:'12px'}}>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
+              <div>
+                <label className="lbl">Costo impresora ($)</label>
+                <input type="number" name="printerCost" value={form.printerCost} onChange={sf}
+                  min="0" className="ifield" placeholder="748800"/>
+              </div>
+              <div>
+                <label className="lbl">Vida útil (años)</label>
+                <input type="number" name="printerLifeYears" value={form.printerLifeYears} onChange={sf}
+                  min="0.5" step="0.5" className="ifield" placeholder="3"/>
+              </div>
+              <div>
+                <label className="lbl">Horas/mes de uso</label>
+                <input type="number" name="monthlyHours" value={form.monthlyHours} onChange={sf}
+                  min="1" className="ifield" placeholder="100"/>
+              </div>
+              <div>
+                <label className="lbl">Electricidad ($/h)</label>
+                <input type="number" name="electricityCostPerHour" value={form.electricityCostPerHour} onChange={sf}
+                  min="0" className="ifield" placeholder="45"/>
+              </div>
+            </div>
+            {autoH!==null && (
+              <div style={{background:'#f0edfc',borderRadius:'12px',padding:'12px',
+                display:'flex',flexDirection:'column',gap:'6px',fontSize:'13px'}}>
+                <div style={{display:'flex',justifyContent:'space-between'}}>
+                  <span style={{color:'#6b7280'}}>Amortización</span>
+                  <span style={{fontWeight:600,color:'#374151'}}>
+                    {formatARS(autoH-(parseFloat(form.electricityCostPerHour)||0))}/h
+                  </span>
+                </div>
+                <div style={{display:'flex',justifyContent:'space-between'}}>
+                  <span style={{color:'#6b7280'}}>Electricidad</span>
+                  <span style={{fontWeight:600,color:'#374151'}}>{formatARS(form.electricityCostPerHour||0)}/h</span>
+                </div>
+                <div style={{borderTop:'1px solid #d9d0f5',paddingTop:'6px',
+                  display:'flex',justifyContent:'space-between',fontWeight:700}}>
+                  <span style={{color:'#7B6BC4'}}>Total costo/hora</span>
+                  <span style={{color:'#7B6BC4'}}>{formatARS(autoH)}/h</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Save */}
+      <button className="btn-p" onClick={save}>
+        {ok?'✓ Configuración guardada':'Guardar configuración'}
+      </button>
+
+      {/* Chart */}
+      <div className="card" style={{display:'flex',flexDirection:'column',gap:'12px'}}>
+        <span className="sec-title">Evolución — precio del filamento</span>
+        {!ResponsiveContainer ? (
+          <p style={{color:'#9ca3af',fontSize:'13px',textAlign:'center',padding:'12px 0'}}>
+            Gráfico no disponible (error al cargar Recharts).
+          </p>
+        ) : chartData.length<2 ? (
+          <p style={{color:'#9ca3af',fontSize:'13px',textAlign:'center',padding:'12px 0'}}>
+            Actualizá el precio al menos una vez para ver el historial gráfico.
+          </p>
+        ) : (
+          <ResponsiveContainer width="100%" height={180}>
+            <LineChart data={chartData} margin={{top:5,right:10,left:0,bottom:5}}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0"/>
+              <XAxis dataKey="date" tick={{fontSize:11,fill:'#9ca3af'}}/>
+              <YAxis tick={{fontSize:11,fill:'#9ca3af'}}
+                tickFormatter={v=>`$${(v/1000).toFixed(0)}k`} width={42}/>
+              <Tooltip formatter={v=>[formatARS(v),'Filamento']}
+                labelStyle={{color:'#333',fontWeight:700}}
+                contentStyle={{borderRadius:'10px',border:'1px solid #e5e7eb',fontSize:12}}/>
+              <Line type="monotone" dataKey="price" stroke="#7B6BC4"
+                strokeWidth={2.5} dot={{fill:'#7B6BC4',r:4}} activeDot={{r:6}}/>
+            </LineChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+
+      {/* History log */}
+      {allHistory.length>0 && (
+        <div className="card" style={{display:'flex',flexDirection:'column',gap:'10px'}}>
+          <span className="sec-title">Historial de cambios</span>
+          <div style={{maxHeight:'220px',overflowY:'auto',display:'flex',flexDirection:'column',gap:'0'}}>
+            {allHistory.map(e=>(
+              <div key={e.id} style={{display:'flex',alignItems:'center',gap:'10px',fontSize:'13px',
+                padding:'9px 0',borderBottom:'1px solid #f9fafb'}}>
+                <span style={{width:'8px',height:'8px',borderRadius:'50%',flexShrink:0,
+                  background:e.type==='filament'?'#7B6BC4':'#E8864A'}}/>
+                <div style={{flex:1}}>
+                  <p style={{margin:0,fontWeight:600,color:'#374151'}}>
+                    {e.type==='filament'?'Filamento':'Costo/hora'}
+                  </p>
+                  <p style={{margin:0,fontSize:'11px',color:'#9ca3af'}}>{fDate(e.date)}</p>
+                </div>
+                <div style={{textAlign:'right'}}>
+                  <p style={{margin:0,fontSize:'11px',color:'#9ca3af',textDecoration:'line-through'}}>
+                    {formatARS(e.oldValue)}
+                  </p>
+                  <p style={{margin:0,fontWeight:700,color:'#374151'}}>{formatARS(e.newValue)}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   APP
+───────────────────────────────────────── */
+function App(){
+  const [tab,setTab]                    = useState('calculator');
+  const [config,setConfig]              = useLS('amakita_config',        DEFAULT_CONFIG);
+  const [priceHistory,setPriceHistory]  = useLS('amakita_price_history', []);
+  const [products,setProducts]          = useLS('amakita_products',      []);
+  const [orders,setOrders]              = useLS('amakita_orders',        []);
+  const [preload,setPreload]            = useState(null);
+
+  function updateConfig(updates){
+    const next={...config,...updates};
+    const entries=[];
+    if(updates.filamentPriceKg!==undefined && updates.filamentPriceKg!==config.filamentPriceKg)
+      entries.push({id:`ph-${Date.now()}-f`,date:new Date().toISOString(),
+        type:'filament',oldValue:config.filamentPriceKg,newValue:updates.filamentPriceKg});
+    if(updates.machineHourCost!==undefined && updates.machineHourCost!==config.machineHourCost)
+      entries.push({id:`ph-${Date.now()}-m`,date:new Date().toISOString(),
+        type:'machine',oldValue:config.machineHourCost,newValue:updates.machineHourCost});
+    if(entries.length) setPriceHistory(p=>[...p,...entries]);
+    setConfig(next);
+  }
+
+  function saveOrder(order){
+    setOrders(p=>[{...order,id:`ord-${Date.now()}`,date:new Date().toISOString()},...p]);
+  }
+
+  function loadProduct(p){ setPreload(p); setTab('calculator'); }
+
+  // Stale price alert
+  const filamentUpdates = priceHistory.filter(e=>e.type==='filament');
+  const lastFU = filamentUpdates.length
+    ? filamentUpdates.reduce((a,b)=>new Date(a.date)>new Date(b.date)?a:b) : null;
+  const dSince = lastFU ? Math.floor((Date.now()-new Date(lastFU.date).getTime())/86400000) : null;
+  const showAlert = dSince===null || dSince>=30;
+
+  return (
+    <div style={{minHeight:'100vh',background:'#f5f5f7'}}>
+      {/* Header */}
+      <header style={{background:'white',boxShadow:'0 1px 4px rgba(0,0,0,.08)',
+        position:'sticky',top:0,zIndex:20}}>
+        <div style={{maxWidth:'576px',margin:'0 auto',padding:'12px 16px',
+          display:'flex',alignItems:'center',gap:'12px'}}>
+          <Logo size={38}/>
+          <div>
+            <h1 style={{margin:0,fontWeight:800,fontSize:'16px',color:'#333',lineHeight:1}}>Amakita</h1>
+            <p style={{margin:'2px 0 0',fontSize:'11px',color:'#9ca3af'}}>Impresión 3D</p>
+          </div>
+          <span style={{marginLeft:'auto',fontSize:'11px',color:'#9ca3af'}}>@amakita.studio3d</span>
+        </div>
+        <TabNav active={tab} setActive={setTab}/>
+      </header>
+
+      {/* Alert */}
+      {tab==='calculator' && showAlert && (
+        <AlertBanner daysSince={dSince} onGoToConfig={()=>setTab('config')}/>
+      )}
+
+      {/* Content */}
+      <main style={{maxWidth:'576px',margin:'0 auto',padding:'20px 16px 80px'}}>
+        {tab==='calculator' && (
+          <Calculator
+            config={config} preload={preload}
+            onPreloadUsed={()=>setPreload(null)}
+            onSaveOrder={saveOrder}
+            onOpenProducts={()=>setTab('products')}
+          />
+        )}
+        {tab==='products' && (
+          <Products products={products} setProducts={setProducts} onLoadProduct={loadProduct}/>
+        )}
+        {tab==='history' && (
+          <History orders={orders} config={config}/>
+        )}
+        {tab==='config' && (
+          <Config config={config} onUpdate={updateConfig} priceHistory={priceHistory}/>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   MOUNT
+───────────────────────────────────────── */
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
